@@ -1,5 +1,5 @@
 "use strict";
-// Additive read-only analytics. Mount behind verifyAdminToken and requireDatabase.
+// Additive read-only analytics. Mount behind verifyAdminToken and requireDatabase. 
 const {Router}=require('express');
 const mongoose=require('mongoose');
 const router=Router();
