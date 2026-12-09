@@ -155,6 +155,20 @@ router.post('/quote',async(req,res)=>{
     res.status(200).json({checkoutToken:token,summary:quote.summary});
   } catch(e){errorHandler(e,res);}
 });
+// Minimal conversion snapshot: never return customer PII for analytics.
+function analyticsOrder(order, summary, pendingPricing = false) {
+  const lines = Array.isArray(order?.products) && order.products.length ? order.products : (summary?.items || []);
+  return {
+    orderId: String(order?.orderId || ''), currency: summary?.currency || 'TND', pendingPricing,
+    products: lines.map(line => ({
+      productId: String(line.productId?.productId || line.productId?._id || line.productId || ''),
+      title: line.title || line.productTitle || '', quantity: line.quantity,
+      unitPrice: line.unitPrice ?? line.price ?? null,
+      category: line.category || '', subCategory: line.subCategory || ''
+    })),
+    totals: { total: pendingPricing ? null : (order?.totals?.total ?? order?.totalPrice ?? null), shipping: order?.totals?.shipping ?? 0 }
+  };
+}
 router.post('/confirm',async(req,res)=>{
   try {
     const token=text(req.body?.checkoutToken);
@@ -162,7 +176,11 @@ router.post('/confirm',async(req,res)=>{
     const hash=tokenHash(token);
     let draft=await Draft.findOne({tokenHash:hash});
     if(!draft) fail(404,'Devis introuvable. Veuillez vérifier votre commande à nouveau.');
-    if(draft.status==='completed') return res.json({success:true,orderId:draft.orderId,pendingPricing:!!draft.summary?.requiresPricing,status:draft.summary?.requiresPricing?'awaiting_price':'confirmed'});
+    if(draft.status==='completed') {
+      const {Order}=await deps();
+      const existingOrder = await Order.findOne({orderId:draft.orderId}).lean();
+      return res.json({success:true,orderId:draft.orderId,pendingPricing:!!draft.summary?.requiresPricing,status:draft.summary?.requiresPricing?'awaiting_price':'confirmed',analyticsOrder:existingOrder ? analyticsOrder(existingOrder,draft.summary,!!draft.summary?.requiresPricing) : null});
+    }
     if(draft.status==='processing') return res.status(202).json({processing:true});
     if(draft.expiresAt<=new Date()) fail(410,'Ce devis a expiré. Veuillez le renouveler.');
     draft=await Draft.findOneAndUpdate({tokenHash:hash,status:'quoted'},{$set:{status:'processing'}},{new:true});
@@ -219,7 +237,7 @@ router.post('/confirm',async(req,res)=>{
         }
         await Draft.updateOne({_id:draft._id,status:'processing'},{$set:{status:'completed',orderId:order.orderId}});
         return res.status(201).json({success:true,orderId:order.orderId,
-          pendingPricing:true,status:'awaiting_price',summary:latest.summary,
+          pendingPricing:true,status:'awaiting_price',summary:latest.summary,analyticsOrder:analyticsOrder(order,latest.summary,true),
           trackingUrl:`/order-track/${encodeURIComponent(order.orderId)}`});
       } catch (error) {
         console.error('[AI checkout] Order write uncertain',draft._id.toString(),error.message);
@@ -254,7 +272,7 @@ router.post('/confirm',async(req,res)=>{
     }
     const orderId=String(captured.data.order.orderId);
     await Draft.updateOne({_id:draft._id,status:'processing'},{$set:{status:'completed',orderId}});
-    res.status(201).json({success:true,orderId,trackingUrl:`/order-track/${encodeURIComponent(orderId)}`});
+    res.status(201).json({success:true,orderId,analyticsOrder:analyticsOrder(captured.data.order,latest.summary),trackingUrl:`/order-track/${encodeURIComponent(orderId)}`});
   }catch(e){errorHandler(e,res);}
 });
 
